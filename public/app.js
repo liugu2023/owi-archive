@@ -1092,7 +1092,16 @@
 		return el;
 	};
 
+	const shortChars = (n) => {
+		if (!(n > 0)) return null;
+		if (n < 10000) return `${n}字`;
+		if (n < 1e6) return `${(n / 1e4).toFixed(1).replace(/\.0$/, '')}万字`;
+		if (n < 99995000) return `${Math.round(n / 1e4)}万字`;
+		return `${(n / 1e8).toFixed(1).replace(/\.0$/, '')}亿字`;
+	};
+
 	const chatItem = (c, hit, pct) => {
+		const charsLabel = pct == null ? shortChars(c.chars) : null;
 		const a = h(
 			'a',
 			{
@@ -1113,7 +1122,17 @@
 					state.resume = false;
 				}
 			},
-			h('div', { class: 'chat-title' }, h('span', { class: 'chat-title-text' }, c.title), c.missing_upstream ? h('span', { class: 'dot', title: '源站已删除，仅存于归档' }) : null, pct != null ? h('span', { class: 'read-pct', title: '上次读到这里' }, `${pct}%`) : null),
+			h(
+				'div',
+				{ class: 'chat-title' },
+				h('span', { class: 'chat-title-text' }, c.title),
+				c.missing_upstream ? h('span', { class: 'dot', title: '源站已删除，仅存于归档' }) : null,
+				pct != null
+					? h('span', { class: 'read-pct', title: c.chars > 0 ? `上次读到这里 · 共 ${c.chars.toLocaleString()} 字` : '上次读到这里' }, `${pct}%`)
+					: charsLabel
+						? h('span', { class: 'chat-chars', title: `共 ${c.chars.toLocaleString()} 字` }, charsLabel)
+						: null
+			),
 			hit?.snippet ? snippetNode(hit.snippet) : null,
 			hit ? h('div', { class: 'chat-meta' }, fmtDate(c.updated_at, false), hit.count > 1 ? ` · ${hit.count} 处匹配` : '') : null
 		);

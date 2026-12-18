@@ -212,8 +212,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 		assert.deepEqual(by('files-0').tags, ['图片']);
 		assert.deepEqual(by('plain-0').models, ['gpt-x']);
 		assert.equal(by('plain-0').msg_count, 3);
+		assert.equal(by('stats-0').chars, 26, '列表带每个对话的字数（用户 9 + 三个模型分支 7+5+5）');
 		assert.equal(idx.folders[0].name, '工作');
 		assert.ok(!('data' in idx.chats[0]), '列表不应带全文');
+		assert.ok(!('stats' in idx.chats[0]), '列表不应泄露完整 stats 对象');
 
 		// ── 对话详情 ──
 		const chat = await (await get('/api/chats/plain-5')).json();

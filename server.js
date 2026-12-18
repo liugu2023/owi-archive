@@ -115,8 +115,9 @@ const q = {
 	getFile: db.prepare('SELECT * FROM files WHERE id = ?'),
 	upsertFile: db.prepare(`INSERT INTO files(id, name, content_type, size, status, fetched_at) VALUES(?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, content_type=excluded.content_type, size=excluded.size, status=excluded.status, fetched_at=excluded.fetched_at`),
-	listChats: db.prepare(`SELECT id, title, created_at, updated_at, archived, pinned, folder_id, tags, models, msg_count, missing_upstream
-		FROM chats ORDER BY updated_at DESC`),
+	listChats: db.prepare(`SELECT c.id, c.title, c.created_at, c.updated_at, c.archived, c.pinned, c.folder_id, c.tags, c.models, c.msg_count, c.missing_upstream, s.stats
+		FROM chats c LEFT JOIN chat_stats s ON s.chat_id = c.id AND s.updated_at = c.updated_at AND s.ver = ?
+		ORDER BY c.updated_at DESC`),
 	listFolders: db.prepare('SELECT id, parent_id, name, missing_upstream FROM folders ORDER BY name'),
 	getChat: db.prepare('SELECT * FROM chats WHERE id = ?'),
 	counts: db.prepare('SELECT COUNT(*) AS chats, COALESCE(SUM(msg_count), 0) AS messages FROM chats'),
@@ -289,20 +290,27 @@ function statsFor(body) {
 		return EMPTY_STATS();
 	}
 }
+function statsRow(id, updatedAt, rawStats) {
+	if (rawStats) return JSON.parse(rawStats);
+	// 还没算过的（加上这张表之前同步的对话、算法变了之后）：现在补上，只需要这一次
+	let st;
+	try {
+		st = statsFor(JSON.parse(q.statsData.get(id).data).chat);
+	} catch {
+		st = EMPTY_STATS();
+	}
+	q.putStats.run(id, updatedAt, STATS_VER, JSON.stringify(st));
+	return st;
+}
+function totalChars(st) {
+	let n = st.user?.chars || 0;
+	for (const a of Object.values(st.models || {})) n += a.chars || 0;
+	return n;
+}
 function archiveStats() {
 	const total = EMPTY_STATS();
 	for (const row of q.statsIndex.all(STATS_VER)) {
-		let st;
-		if (row.stats) st = JSON.parse(row.stats);
-		else {
-			// 还没算过的（加上这张表之前同步的对话、算法变了之后）：现在补上，只需要这一次
-			try {
-				st = statsFor(JSON.parse(q.statsData.get(row.id).data).chat);
-			} catch {
-				st = EMPTY_STATS();
-			}
-			q.putStats.run(row.id, row.updated_at, STATS_VER, JSON.stringify(st));
-		}
+		const st = statsRow(row.id, row.updated_at, row.stats);
 		total.user.chars += st.user.chars;
 		total.user.messages += st.user.messages;
 		for (const [name, a] of Object.entries(st.models)) {
@@ -979,7 +987,12 @@ async function handle(req, res) {
 			return send(res, 200, { reading });
 		}
 		if (p === '/api/index') {
-			const chats = q.listChats.all().map((c) => ({ ...c, tags: JSON.parse(c.tags), models: JSON.parse(c.models) }));
+			const chats = q.listChats.all(STATS_VER).map(({ stats, ...c }) => ({
+				...c,
+				tags: JSON.parse(c.tags),
+				models: JSON.parse(c.models),
+				chars: totalChars(statsRow(c.id, c.updated_at, stats))
+			}));
 			// X-Session-Exp：阅读端的离线缓存只在登录有效期内可读
 			return send(res, 200, { chats, folders: q.listFolders.all(), status: syncStatus() }, { 'X-Session-Exp': String(authed) });
 		}

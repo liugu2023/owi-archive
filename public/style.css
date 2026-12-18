@@ -213,6 +213,9 @@ a {
 	.folder:hover .count {
 		background: var(--active);
 	}
+	.chat-item:hover .chat-chars {
+		color: var(--muted);
+	}
 	.fold > summary:hover {
 		color: var(--text);
 	}
@@ -1747,6 +1750,7 @@ body.lb-open {
 }
 /* 选中行的底色更深，次要文字相应加深以保持对比度 */
 .chat-item.active .chat-meta,
+.chat-item.active .chat-chars,
 .chat-item.active .read-pct {
 	color: var(--muted);
 }
@@ -1772,14 +1776,19 @@ body.lb-open {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
-.read-pct {
+.read-pct,
+.chat-chars {
 	flex: none;
 	margin-left: auto;
 	padding-left: 4px;
-	color: var(--muted);
+	color: var(--faint);
 	font-size: 11.5px;
 	font-weight: 400;
+	white-space: nowrap;
 	font-variant-numeric: tabular-nums;
+}
+.read-pct {
+	color: var(--muted);
 }
 .reader {
 	max-width: 808px;
