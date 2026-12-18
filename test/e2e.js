@@ -58,7 +58,7 @@ up.chats.set(
 		s0: { id: 's0', parentId: null, childrenIds: [], role: 'system', content: 'pineapple 量子纠缠', timestamp: 1699999999 },
 		u1: { id: 'u1', parentId: null, childrenIds: ['a1', 'a2', 'a3'], role: 'user', content: '你好，world 2024！请写一个 hello-world。', timestamp: 1700000000 },
 		a1: { id: 'a1', parentId: 'u1', childrenIds: [], role: 'assistant', model: 'claude-x', content: '好的，这是答案 answer。', usage: { prompt_tokens: 321, completion_tokens: 123, total_tokens: 444 }, timestamp: 1700000001 },
-		a2: { id: 'a2', parentId: 'u1', childrenIds: [], role: 'assistant', model: 'gpt-4o-mini', content: '第二个版本', timestamp: 1700000002 },
+		a2: { id: 'a2', parentId: 'u1', childrenIds: [], role: 'assistant', model: 'gpt-4o-mini', content: '<details type="reasoning" duration="2"><summary>Thought</summary>\n> 思考内容不计入正文\n</details>\n第二个版本', timestamp: 1700000002 },
 		a3: { id: 'a3', parentId: 'u1', childrenIds: [], role: 'assistant', model: 'deepseek-chat', content: '第三个版本', usage: { eval_count: 50 }, timestamp: 1700000003 }
 	})
 );
@@ -213,6 +213,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 		assert.deepEqual(by('plain-0').models, ['gpt-x']);
 		assert.equal(by('plain-0').msg_count, 3);
 		assert.equal(by('stats-0').chars, 26, '列表带每个对话的字数（用户 9 + 三个模型分支 7+5+5）');
+		assert.equal(by('files-0').chars, 7, '新格式 output 中的 message 正文也计入字数（看图 2 + 这是一张图 5）');
 		assert.equal(idx.folders[0].name, '工作');
 		assert.ok(!('data' in idx.chats[0]), '列表不应带全文');
 		assert.ok(!('stats' in idx.chats[0]), '列表不应泄露完整 stats 对象');
@@ -369,9 +370,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 		// claude-x 回答「好的，这是答案 answer。」= 6 字 + 1 词，上游报了用量；gpt-4o 回答（另一分支）「第二个版本」= 5 字，没有用量
 		assert.equal(sm['claude-x'].chars, 7);
 		assert.deepEqual([sm['claude-x'].input, sm['claude-x'].output, sm['claude-x'].reported, sm['claude-x'].messages, sm['claude-x'].chats], [321, 123, 1, 1, 1], '上游报了用量就原样采用');
-		assert.equal(sm['gpt-4o-mini'].chars, 5);
+		assert.equal(sm['gpt-4o-mini'].chars, 5, '旧格式 <details type="reasoning"> 不计入正文字数');
 		assert.equal(sm['gpt-4o-mini'].reported, 0);
-		assert.equal(sm['gpt-4o-mini'].output, Math.round(5 * 0.8), '没有用量时按模型家族估算输出');
+		assert.equal(sm['gpt-4o-mini'].output, Math.round((5 + 9) * 0.8 + (2 + 2) * 0.25), '没有用量时按模型家族估算输出（正文 5 字 + 思考 9 字）');
 		// 输入 = 上文（那条用户消息）：6 个汉字 + 其余部分折成的字符
 		const restLen = '你好，world 2024！请写一个 hello-world。'.replace(/[\u4e00-\u9fff]/g, ' ').replace(/\s+/g, ' ').length;
 		assert.equal(sm['gpt-4o-mini'].input, Math.round(6 * 0.8 + restLen * 0.25), '输入按上文估算');

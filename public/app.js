@@ -777,19 +777,20 @@
 	};
 
 	const messageText = (m) => {
+		const strip = (s) =>
+			splitDetails(s)
+				.filter((x) => x.text !== undefined)
+				.map((x) => x.text)
+				.join('')
+				.trim();
 		if (m.role === 'assistant' && Array.isArray(m.output) && m.output.length) {
 			const t = m.output
 				.filter((it) => it?.type === 'message')
 				.map((it) => partsText(it.content))
 				.join('\n\n');
-			if (t.trim()) return t;
+			if (t.trim()) return strip(t);
 		}
-		const c = partsText(m.content);
-		return splitDetails(c)
-			.filter((s) => s.text !== undefined)
-			.map((s) => s.text)
-			.join('')
-			.trim();
+		return strip(partsText(m.content));
 	};
 
 	// ───────────── 消息树 ─────────────
@@ -1092,13 +1093,14 @@
 		return el;
 	};
 
-	const shortChars = (n) => {
+	const fmtChars = (n, gap = '') => {
 		if (!(n > 0)) return null;
-		if (n < 10000) return `${n}字`;
-		if (n < 1e6) return `${(n / 1e4).toFixed(1).replace(/\.0$/, '')}万字`;
-		if (n < 99995000) return `${Math.round(n / 1e4)}万字`;
-		return `${(n / 1e8).toFixed(1).replace(/\.0$/, '')}亿字`;
+		if (n < 10000) return `${n}${gap}字`;
+		if (n < 1e6) return `${(n / 1e4).toFixed(1).replace(/\.0$/, '')}${gap}万字`;
+		if (n < 99995000) return `${Math.round(n / 1e4)}${gap}万字`;
+		return `${(n / 1e8).toFixed(1).replace(/\.0$/, '')}${gap}亿字`;
 	};
+	const shortChars = (n) => fmtChars(n);
 
 	const chatItem = (c, hit, pct) => {
 		const charsLabel = pct == null ? shortChars(c.chars) : null;
@@ -1925,12 +1927,12 @@
 			: null;
 		return h('div', { class: 'overview' }, monthly, models, statsSection());
 	};
-	const sizeText = (n) => (n < 500 ? null : n < 10000 ? `约 ${Math.round(n / 100) * 100} 字` : `约 ${(n / 10000).toFixed(1)} 万字`);
 	// 字数按中文习惯：每个汉字算 1 个字，一串连续的字母 / 数字算 1 个词，标点和空白不计（与服务端 measure 一致）
 	const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\u{20000}-\u{2fa1f}]/gu;
 	const countChars = (text) => {
-		const cjk = (text.match(CJK_RE) || []).length;
-		return cjk + (text.replace(CJK_RE, ' ').match(/[\p{L}\p{N}]+(?:['’._-][\p{L}\p{N}]+)*/gu) || []).length;
+		const clean = text.replace(/data:[\w/+.-]+;base64,[A-Za-z0-9+/=]+/g, '');
+		const cjk = (clean.match(CJK_RE) || []).length;
+		return cjk + (clean.replace(CJK_RE, ' ').match(/[\p{L}\p{N}]+(?:['’._-][\p{L}\p{N}]+)*/gu) || []).length;
 	};
 	const big = (n) => (n < 10000 ? String(Math.round(n)) : n < 1e8 ? `${(n / 1e4).toFixed(n < 1e5 ? 2 : 1)} 万` : `${(n / 1e8).toFixed(2)} 亿`);
 	// 首页的三个数字：欢迎页的方块和手机首页列表顶上的概览卡片共用。
@@ -2876,12 +2878,22 @@
 			data.pinned ? h('span', { class: 'badge' }, '置顶') : null,
 			data.missing_upstream ? h('span', { class: 'badge warn', title: '该对话在源站已被删除，这里保留着最后一次同步的副本' }, '源站已删除') : null
 		];
+		const msgChars = (m) => (m.role === 'user' || m.role === 'assistant' ? countChars(messageText(m)) : 0);
+		const pathChars = tree.path().reduce((n, e) => n + msgChars(e.msg), 0);
+		const allChars = Object.values(tree.map).reduce((n, m) => n + msgChars(m), 0);
+		const charsInfo = allChars > 0
+			? h(
+					'span',
+					{ title: allChars >= 10000 || allChars !== pathChars ? `总计 ${allChars.toLocaleString()} 字` + (allChars !== pathChars ? `（当前分支 ${pathChars.toLocaleString()} 字）` : '') : null },
+					allChars !== pathChars ? `${fmtChars(pathChars, ' ') || '0 字'}（含其他分支共 ${fmtChars(allChars, ' ')}）` : fmtChars(allChars, ' ')
+				)
+			: null;
 		const folder = state.folders.find((f) => f.id === data.folder_id);
 		const info = [
 			fmtDate(record.created_at),
 			record.updated_at !== record.created_at ? `更新于 ${fmtDate(record.updated_at)}` : null,
 			`${pathLen} 条消息${tree.total > pathLen ? `（含其他分支共 ${tree.total} 条）` : ''}`,
-			sizeText(tree.path().reduce((n, e) => n + countChars(messageText(e.msg)), 0)),
+			charsInfo,
 			folder ? `文件夹：${folder.name}` : null
 		].filter(Boolean);
 		const tags = (data.tags || []).map((t) =>
@@ -2933,7 +2945,7 @@
 			h(
 				'div',
 				{ class: 'reader' },
-				h('header', { class: 'chat-head' }, h('h1', {}, record.title), h('div', { class: 'chat-info' }, info.map((t) => h('span', {}, t))), h('div', { class: 'chat-tags' }, badges, tags), actions),
+				h('header', { class: 'chat-head' }, h('h1', {}, record.title), h('div', { class: 'chat-info' }, info.map((t) => (t.nodeType ? t : h('span', {}, t)))), h('div', { class: 'chat-tags' }, badges, tags), actions),
 				$messages,
 				$loader,
 				chatNav,

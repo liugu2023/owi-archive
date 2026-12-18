@@ -169,12 +169,67 @@ function messagesOf(chatBody) {
 	return Array.isArray(chatBody?.messages) ? chatBody.messages : [];
 }
 
+function splitTypedDetails(content) {
+	if (!content || !content.includes('<details')) return [{ text: content || '' }];
+	const segs = [];
+	const openRe = /<details\b([^>]*)>/g;
+	let pos = 0;
+	let m;
+	while ((m = openRe.exec(content))) {
+		const tagRe = /<details\b[^>]*>|<\/details>/g;
+		tagRe.lastIndex = openRe.lastIndex;
+		let depth = 1;
+		let t;
+		let end = -1;
+		while ((t = tagRe.exec(content))) {
+			depth += t[0][1] === '/' ? -1 : 1;
+			if (depth === 0) {
+				end = t.index;
+				break;
+			}
+		}
+		const type = /\btype="([^"]+)"/.exec(m[1])?.[1];
+		if (!type) continue;
+		if (m.index > pos) segs.push({ text: content.slice(pos, m.index) });
+		const inner = end < 0 ? content.slice(openRe.lastIndex) : content.slice(openRe.lastIndex, end);
+		segs.push({ type, inner });
+		pos = end < 0 ? content.length : end + '</details>'.length;
+		openRe.lastIndex = pos;
+		if (end < 0) break;
+	}
+	if (pos < content.length) segs.push({ text: content.slice(pos) });
+	return segs;
+}
+
+const stripTypedDetails = (content) =>
+	splitTypedDetails(content)
+		.filter((s) => s.text !== undefined)
+		.map((s) => s.text)
+		.join('');
+
+// 与前端 messageText 同口径：新格式（output 数组）优先取其中的 message 项，再回退到 content，并剥离思考/工具折叠块
+function messageText(m) {
+	if (m.role === 'assistant' && Array.isArray(m.output) && m.output.length) {
+		const t = m.output
+			.filter((it) => it?.type === 'message')
+			.map((it) => textOfContent(it.content))
+			.join('\n\n');
+		if (t.trim()) return stripTypedDetails(t).trim();
+	}
+	return stripTypedDetails(textOfContent(m.content)).trim();
+}
+
 function searchableText(msg) {
-	const parts = [textOfContent(msg.content)];
+	const parts = [];
+	const content = textOfContent(msg.content);
+	if (content) parts.push(content);
 	if (Array.isArray(msg.output)) {
 		for (const item of msg.output) {
-			if (item?.type === 'message') continue; // 已包含在 content 中
-			if (item?.type === 'reasoning') parts.push(textOfContent(item.summary?.length ? item.summary : item.content));
+			if (item?.type === 'message') {
+				if (!content) parts.push(textOfContent(item.content));
+			} else if (item?.type === 'reasoning') {
+				parts.push(textOfContent(item.summary?.length ? item.summary : item.content));
+			}
 		}
 	}
 	// 去掉内联 base64，避免索引膨胀
@@ -223,11 +278,19 @@ function usageOf(m) {
 	return input == null && output == null ? null : { input, output };
 }
 function reasoningText(m) {
-	if (!Array.isArray(m.output)) return '';
-	return m.output
-		.filter((it) => it?.type === 'reasoning')
-		.map((it) => textOfContent(it.summary?.length ? it.summary : it.content))
-		.join('\n');
+	const parts = [];
+	if (Array.isArray(m.output)) {
+		for (const it of m.output) {
+			if (it?.type === 'reasoning') parts.push(textOfContent(it.summary?.length ? it.summary : it.content));
+		}
+	}
+	const c = textOfContent(m.content);
+	if (c.includes('<details')) {
+		for (const seg of splitTypedDetails(c)) {
+			if (seg.type === 'reasoning') parts.push(seg.inner.replace(/<summary>[\s\S]*?<\/summary>/, '').replace(/^> ?/gm, '').trim());
+		}
+	}
+	return parts.filter(Boolean).join('\n');
 }
 // 一个对话的统计。所有分支都算：重新生成的回答同样写过字、花过 token
 function chatStats(body) {
@@ -242,7 +305,7 @@ function chatStats(body) {
 		}
 	}
 	const ms = new Map();
-	for (const [id, m] of Object.entries(map)) ms.set(id, measure(textOfContent(m.content).replace(/data:[\w/+.-]+;base64,[A-Za-z0-9+/=]+/g, '')));
+	for (const [id, m] of Object.entries(map)) ms.set(id, measure(messageText(m).replace(/data:[\w/+.-]+;base64,[A-Za-z0-9+/=]+/g, '')));
 	// 某条消息之前的全部上文（沿父消息一路往上），即生成它时发给模型的内容
 	const ctx = new Map();
 	const context = (id) => {
@@ -281,7 +344,11 @@ function chatStats(body) {
 	return out;
 }
 // 算法或者上面那张系数表一改，存下的结果就作废重算
-const STATS_VER = crypto.createHash('sha1').update(String(chatStats) + String(measure) + String(usageOf) + JSON.stringify(TOKEN_FAMILIES.map(([re, ...k]) => [String(re), ...k])) + TOKEN_DEFAULT).digest('hex').slice(0, 12);
+const STATS_VER = crypto
+	.createHash('sha1')
+	.update(String(chatStats) + String(messageText) + String(splitTypedDetails) + String(reasoningText) + String(measure) + String(usageOf) + JSON.stringify(TOKEN_FAMILIES.map(([re, ...k]) => [String(re), ...k])) + TOKEN_DEFAULT)
+	.digest('hex')
+	.slice(0, 12);
 const EMPTY_STATS = () => ({ user: { chars: 0, messages: 0 }, models: {} });
 function statsFor(body) {
 	try {
@@ -290,17 +357,27 @@ function statsFor(body) {
 		return EMPTY_STATS();
 	}
 }
-function statsRow(id, updatedAt, rawStats) {
-	if (rawStats) return JSON.parse(rawStats);
-	// 还没算过的（加上这张表之前同步的对话、算法变了之后）：现在补上，只需要这一次
-	let st;
+function ensureStats(rows) {
+	const missing = rows.filter((r) => !r.stats);
+	if (!missing.length) return;
+	// 还没算过的（加上这张表之前同步的对话、算法变了之后）：一次事务里补齐，只需要这一次
+	db.exec('BEGIN');
 	try {
-		st = statsFor(JSON.parse(q.statsData.get(id).data).chat);
-	} catch {
-		st = EMPTY_STATS();
+		for (const r of missing) {
+			let st;
+			try {
+				st = statsFor(JSON.parse(q.statsData.get(r.id).data).chat);
+			} catch {
+				st = EMPTY_STATS();
+			}
+			r.stats = JSON.stringify(st);
+			q.putStats.run(r.id, r.updated_at, STATS_VER, r.stats);
+		}
+		db.exec('COMMIT');
+	} catch (e) {
+		db.exec('ROLLBACK');
+		throw e;
 	}
-	q.putStats.run(id, updatedAt, STATS_VER, JSON.stringify(st));
-	return st;
 }
 function totalChars(st) {
 	let n = st.user?.chars || 0;
@@ -309,8 +386,10 @@ function totalChars(st) {
 }
 function archiveStats() {
 	const total = EMPTY_STATS();
-	for (const row of q.statsIndex.all(STATS_VER)) {
-		const st = statsRow(row.id, row.updated_at, row.stats);
+	const rows = q.statsIndex.all(STATS_VER);
+	ensureStats(rows);
+	for (const row of rows) {
+		const st = JSON.parse(row.stats);
 		total.user.chars += st.user.chars;
 		total.user.messages += st.user.messages;
 		for (const [name, a] of Object.entries(st.models)) {
@@ -987,11 +1066,13 @@ async function handle(req, res) {
 			return send(res, 200, { reading });
 		}
 		if (p === '/api/index') {
-			const chats = q.listChats.all(STATS_VER).map(({ stats, ...c }) => ({
+			const rows = q.listChats.all(STATS_VER);
+			ensureStats(rows);
+			const chats = rows.map(({ stats, ...c }) => ({
 				...c,
 				tags: JSON.parse(c.tags),
 				models: JSON.parse(c.models),
-				chars: totalChars(statsRow(c.id, c.updated_at, stats))
+				chars: totalChars(JSON.parse(stats))
 			}));
 			// X-Session-Exp：阅读端的离线缓存只在登录有效期内可读
 			return send(res, 200, { chats, folders: q.listFolders.all(), status: syncStatus() }, { 'X-Session-Exp': String(authed) });
